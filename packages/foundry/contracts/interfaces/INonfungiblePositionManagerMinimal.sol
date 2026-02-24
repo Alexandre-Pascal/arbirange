@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity ^0.8.19;
 
-/// @title Minimal interface for NonfungiblePositionManager (Uniswap V3) used by ArbiRange Vault
+/// @title Minimal interface for Uniswap V3 Nonfungible Position Manager
+/// @notice Used by ArbiRange Vault to mint/burn LP positions and to decrease liquidity and collect tokens/fees.
+///         Only the functions and structs required by the Vault are declared here.
 interface INonfungiblePositionManagerMinimal {
+    /// @param token0,token1 Pool token addresses
+    /// @param fee Pool fee tier (e.g. 3000 for 0.3%)
+    /// @param tickLower,tickUpper Range bounds (must be valid for the pool's tickSpacing)
+    /// @param amount0Desired,amount1Desired Max token amounts to add; actual amounts used may be less
+    /// @param amount0Min,amount1Min Slippage bounds; mint reverts if amounts are below these
     struct MintParams {
         address token0;
         address token1;
@@ -17,6 +24,7 @@ interface INonfungiblePositionManagerMinimal {
         uint256 deadline;
     }
 
+    /// @dev Used to add liquidity to an existing position (not used by Vault in v1).
     struct IncreaseLiquidityParams {
         uint256 tokenId;
         uint256 amount0Desired;
@@ -26,6 +34,7 @@ interface INonfungiblePositionManagerMinimal {
         uint256 deadline;
     }
 
+    /// @dev Used when decreasing or removing liquidity from a position (Vault calls this before burn).
     struct DecreaseLiquidityParams {
         uint256 tokenId;
         uint128 liquidity;
@@ -34,6 +43,7 @@ interface INonfungiblePositionManagerMinimal {
         uint256 deadline;
     }
 
+    /// @dev Used to collect tokens and fees from a position (Vault uses type(uint128).max for amount0Max/amount1Max).
     struct CollectParams {
         uint256 tokenId;
         address recipient;
@@ -41,6 +51,7 @@ interface INonfungiblePositionManagerMinimal {
         uint128 amount1Max;
     }
 
+    /// @notice Returns position data: token0, token1, fee, tickLower, tickUpper, liquidity, fee growth, tokens owed.
     function positions(uint256 tokenId)
         external
         view

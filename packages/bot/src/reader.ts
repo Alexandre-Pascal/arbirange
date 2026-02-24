@@ -1,6 +1,13 @@
+/**
+ * On-chain state reader for the ArbiRange bot.
+ * Reads Vault state (tokenIdPosition, totalAssets, paused, operator, pool),
+ * pool state (slot0, liquidity, tickSpacing), and position details (tickLower, tickUpper, liquidity).
+ * Uses multicall on non-local chains; separate readContract calls on chainId 31337 (no multicall3).
+ */
 import { createPublicClient, http, type Address } from "viem";
 import type { Config } from "./config";
 
+/* Minimal ABIs for the contracts we read from. */
 const vaultAbi = [
   {
     inputs: [],
@@ -94,6 +101,7 @@ const positionManagerAbi = [
   },
 ] as const;
 
+/** Vault on-chain state used by profitability and kill-switch. */
 export type VaultState = {
   tokenIdPosition: bigint;
   totalAssets: bigint;
@@ -102,6 +110,7 @@ export type VaultState = {
   poolAddress: Address;
 };
 
+/** Uniswap V3 pool state (current price and tick spacing). */
 export type PoolState = {
   sqrtPriceX96: bigint;
   currentTick: number;
@@ -109,12 +118,17 @@ export type PoolState = {
   tickSpacing: number;
 };
 
+/** LP position bounds and liquidity from the Position Manager. */
 export type PositionInfo = {
   tickLower: number;
   tickUpper: number;
   liquidity: bigint;
 };
 
+/**
+ * Reads vault state. Uses multicall on non-31337 chains; on local (31337) uses
+ * parallel readContract calls because multicall3 may not be available.
+ */
 export async function readVaultState(
   config: Config,
   publicClient: ReturnType<typeof createPublicClient>
@@ -154,6 +168,10 @@ export async function readVaultState(
   };
 }
 
+/**
+ * Reads pool state (slot0, liquidity, tickSpacing). Same multicall vs single-call
+ * strategy as readVaultState depending on chainId.
+ */
 export async function readPoolState(
   config: Config,
   poolAddress: Address,
@@ -189,6 +207,10 @@ export async function readPoolState(
   };
 }
 
+/**
+ * Reads position bounds and liquidity for the given NFT tokenId.
+ * Returns null if tokenId is 0 (no position).
+ */
 export async function readPosition(
   positionManagerAddress: Address,
   tokenId: bigint,

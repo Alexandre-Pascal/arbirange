@@ -1,10 +1,16 @@
+/**
+ * Rebalance cycle and main loop for the ArbiRange bot.
+ * Each cycle: read vault/pool/position, check profitability, check kill-switch,
+ * then if allowed call Vault.rebalance(tickLower, tickUpper, 0, 0, 0) with
+ * a range centered on the current pool tick. The loop runs indefinitely with
+ * pollIntervalMs delay between cycles.
+ */
 import {
   createPublicClient,
   createWalletClient,
   http,
   type Address,
   type Chain,
-  type Transport,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { Config } from "./config";
@@ -13,6 +19,7 @@ import { computeRangeTicks } from "./strategy";
 import { checkProfitability } from "./profitability";
 import { checkKillSwitch } from "./killSwitch";
 
+/* ABI for the only write we perform: Vault.rebalance. */
 const vaultAbi = [
   {
     inputs: [
@@ -29,6 +36,7 @@ const vaultAbi = [
   },
 ] as const;
 
+/** Builds viem Chain for the configured chainId (Foundry, Arbitrum One, Arbitrum Sepolia, or generic). */
 function getChain(config: Config): Chain {
   const chainId = config.chainId;
   if (chainId === 31337) {
@@ -43,6 +51,11 @@ function getChain(config: Config): Chain {
   return { id: chainId, name: "Unknown", nativeCurrency: { decimals: 18, name: "Ether", symbol: "ETH" }, rpcUrls: { default: { http: [config.rpcUrl] } } };
 }
 
+/**
+ * Runs one rebalance cycle: read state, decide whether to rebalance, and if so
+ * send Vault.rebalance with a new range. Returns action "rebalance" with tx hash
+ * or "skip" with reason.
+ */
 export async function runCycle(config: Config): Promise<{ action: "rebalance" | "skip"; reason: string; hash?: `0x${string}` }> {
   const chain = getChain(config);
   const transport = http(config.rpcUrl);
@@ -73,6 +86,7 @@ export async function runCycle(config: Config): Promise<{ action: "rebalance" | 
     return { action: "skip", reason: kill.reason };
   }
 
+  /* New range centered on current tick; Vault uses its idle balance for mint (liquidity arg unused). */
   const { tickLower, tickUpper } = computeRangeTicks(
     pool.currentTick,
     pool.tickSpacing,
@@ -81,7 +95,7 @@ export async function runCycle(config: Config): Promise<{ action: "rebalance" | 
 
   const amount0Min = 0n;
   const amount1Min = 0n;
-  const liquidity = 0n;
+  const liquidity = 0n; /* Vault ignores this and mints with full idle balance. */
 
   const hash = await walletClient.writeContract({
     address: config.vaultAddress,
@@ -95,6 +109,10 @@ export async function runCycle(config: Config): Promise<{ action: "rebalance" | 
   return { action: "rebalance", reason: profitability.reason, hash };
 }
 
+/**
+ * Main loop: run a cycle every pollIntervalMs, log result (rebalance or skip), and continue.
+ * Runs until process exit. Errors are logged but do not stop the loop.
+ */
 export async function runLoop(config: Config): Promise<void> {
   let lastBlock = 0n;
   const cooldownBlocks = BigInt(config.cooldownBlocks);

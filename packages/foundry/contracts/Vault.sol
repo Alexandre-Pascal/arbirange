@@ -13,32 +13,39 @@ import "./interfaces/INonfungiblePositionManagerMinimal.sol";
 import "./libraries/LiquidityAmounts.sol";
 
 /// @title ArbiRange Vault — ERC-4626 style vault with Uniswap V3 LP managed by Operator
-/// @notice Asset = token0 (e.g. USDC). Deposit/withdraw in token0. Withdraw v1 limited to idle asset balance.
+/// @notice Asset = token0 (e.g. USDC). Users deposit/withdraw in token0. Withdraw v1 is limited to idle asset balance
+///         (no withdrawal from LP without a prior rebalance to free tokens). The Operator (bot) calls rebalance()
+///         to move idle tokens into a concentrated LP range or to recenter the range.
 contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
     using SafeERC20 for IERC20;
 
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
 
+    // --- Uniswap V3 ---
     IUniswapV3Pool public immutable pool;
     INonfungiblePositionManagerMinimal public immutable positionManager;
+    /// @dev NFT token ID of the current LP position; 0 means no position (all idle).
     uint256 public tokenIdPosition;
     IERC20 public immutable token0;
     IERC20 public immutable token1;
     uint24 public immutable feeTier;
 
+    /// @dev Admin-configurable bounds for rebalance tick range (operator cannot exceed these).
     int24 public tickLowerMin;
     int24 public tickUpperMax;
     int24 public tickLowerMax;
     int24 public tickUpperMin;
 
+    /// @dev Operator address (bot); must match OPERATOR_ROLE. Stored for easy off-chain checks.
     address public operator;
     address public feeRecipient;
 
-    /// @notice ERC-4626 asset (token0)
+    /// @notice ERC-4626 asset (token0). Deposit/withdraw are in this token.
     IERC20 public immutable asset;
 
     uint8 private _decimals;
 
+    // --- Events ---
     event Deposit(address indexed sender, address indexed owner, uint256 assets, uint256 shares);
     event Withdraw(
         address indexed sender,
@@ -59,11 +66,13 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
     event FeeRecipientSet(address indexed previousRecipient, address indexed newRecipient);
     event RebalanceBoundsSet(int24 tickLowerMin, int24 tickUpperMax, int24 tickLowerMax, int24 tickUpperMin);
 
+    // --- Errors ---
     error InvalidTickRange();
     error ExceedsTickBounds();
     error InsufficientAssetBalance();
     error ZeroAddress();
 
+    /// @notice Deploy the vault with admin, operator, pool, tokens, and tick bounds. Admin and operator must be non-zero.
     constructor(
         address _admin,
         address _operator,
@@ -111,7 +120,7 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         return _decimals;
     }
 
-    /// @notice Total assets (in token0): idle token0 + position value in token0
+    /// @notice Total assets in token0 terms: idle token0 balance plus the value of the LP position (and any tokens owed) in token0.
     function totalAssets() public view returns (uint256) {
         uint256 balance0 = token0.balanceOf(address(this));
         if (tokenIdPosition == 0) return balance0;
@@ -131,6 +140,7 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         ) = positionManager.positions(tokenIdPosition);
         if (liquidity == 0) return balance0 + tokensOwed0 + _valueInToken0Safe(tokensOwed1);
         (uint160 sqrtPriceX96, , , , , , ) = pool.slot0();
+        // Value of position in token0: amounts at current price + uncollected fees in token0 terms
         uint160 sqrtRatioALower = TickMath.getSqrtRatioAtTick(tickLower);
         uint160 sqrtRatioBUpper = TickMath.getSqrtRatioAtTick(tickUpper);
         (uint256 amount0, uint256 amount1) = LiquidityAmounts.getAmountsForLiquidity(
@@ -142,29 +152,31 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         return balance0 + amount0 + tokensOwed0 + _valueInToken0Safe(uint256(amount1) + tokensOwed1);
     }
 
-    /// @notice Idle token0 balance (withdrawable without rebalance)
+    /// @notice Idle token0 balance held by the vault (withdrawable without a rebalance).
     function idleAssetBalance() public view returns (uint256) {
         return token0.balanceOf(address(this));
     }
 
-    /// @dev Value of token1 amount in token0 terms using pool sqrt price
+    /// @dev Converts a token1 amount to token0 terms using the pool's current sqrt price (price = (sqrtPriceX96/2^96)^2).
     function _valueInToken0Safe(uint256 amount1) internal view returns (uint256) {
         if (amount1 == 0) return 0;
         (uint160 sqrtPriceX96, , , , , , ) = pool.slot0();
         return (amount1 * uint256(sqrtPriceX96) / (1 << 96)) * uint256(sqrtPriceX96) / (1 << 96);
     }
 
-    /// @notice Override: totalAssets for share conversion
+    /// @notice ERC-4626: shares from assets using current totalAssets and totalSupply.
     function _convertToShares(uint256 assets, uint256 totalAssets_, uint256 totalSupply_) internal view returns (uint256) {
         if (totalSupply_ == 0) return assets;
         return (assets * totalSupply_) / totalAssets_;
     }
 
+    /// @notice ERC-4626: assets from shares using current totalAssets and totalSupply.
     function _convertToAssets(uint256 shares, uint256 totalAssets_, uint256 totalSupply_) internal view returns (uint256) {
         if (totalSupply_ == 0) return shares;
         return (shares * totalAssets_) / totalSupply_;
     }
 
+    /// @notice Deposit token0 and receive vault shares. Receiver gets the minted shares.
     function deposit(uint256 assets, address receiver) external nonReentrant whenNotPaused returns (uint256 shares) {
         uint256 totalSupply_ = totalSupply();
         uint256 totalAssets_ = totalAssets();
@@ -180,6 +192,7 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         return shares;
     }
 
+    /// @notice Withdraw up to maxWithdraw(owner) token0 to receiver, burning owner's shares. Requires allowance if caller != owner.
     function withdraw(uint256 assets, address receiver, address owner) external nonReentrant whenNotPaused returns (uint256 shares) {
         uint256 maxWithdraw_ = maxWithdraw(owner);
         if (assets > maxWithdraw_) revert InsufficientAssetBalance();
@@ -196,6 +209,7 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         return shares;
     }
 
+    /// @notice Redeem shares for token0 (up to idle balance). Requires allowance if caller != owner. Reverts if assets > idle.
     function redeem(uint256 shares, address receiver, address owner) external nonReentrant whenNotPaused returns (uint256 assets) {
         uint256 maxRedeem_ = maxRedeem(owner);
         if (shares > maxRedeem_) revert InsufficientAssetBalance();
@@ -213,11 +227,12 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         return assets;
     }
 
-    /// @notice Max withdraw = idle token0 (v1: no withdrawal from LP without rebalance)
+    /// @notice Maximum token0 that can be withdrawn: equals idle token0 (v1 does not withdraw from LP without a rebalance).
     function maxWithdraw(address) public view returns (uint256) {
         return idleAssetBalance();
     }
 
+    /// @notice Maximum shares that can be redeemed such that the corresponding assets do not exceed idle (maxWithdraw).
     function maxRedeem(address owner) public view returns (uint256) {
         uint256 supply = balanceOf(owner);
         if (supply == 0) return 0;
@@ -230,14 +245,17 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         return supply < maxSharesFromIdle ? supply : maxSharesFromIdle;
     }
 
+    /// @notice Pause deposits, withdrawals, and rebalances. Admin only.
     function pause() external onlyRole(DEFAULT_ADMIN_ROLE) {
         _pause();
     }
 
+    /// @notice Unpause. Admin only.
     function unpause() external onlyRole(DEFAULT_ADMIN_ROLE) {
         _unpause();
     }
 
+    /// @notice Set a new operator (bot). Revokes OPERATOR_ROLE from previous, grants to new. Admin only.
     function setOperator(address newOperator) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (newOperator == address(0)) revert ZeroAddress();
         address prev = operator;
@@ -247,6 +265,7 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         emit OperatorSet(prev, newOperator);
     }
 
+    /// @notice Set address that receives collected LP fees. Admin only.
     function setFeeRecipient(address newRecipient) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (newRecipient == address(0)) revert ZeroAddress();
         address prev = feeRecipient;
@@ -254,6 +273,7 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         emit FeeRecipientSet(prev, newRecipient);
     }
 
+    /// @notice Set allowed tick bounds for rebalance (operator cannot set tickLower/tickUpper outside these). Admin only.
     function setRebalanceBounds(int24 _tickLowerMin, int24 _tickUpperMax, int24 _tickLowerMax, int24 _tickUpperMin)
         external
         onlyRole(DEFAULT_ADMIN_ROLE)
@@ -265,7 +285,10 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         emit RebalanceBoundsSet(_tickLowerMin, _tickUpperMax, _tickLowerMax, _tickUpperMin);
     }
 
-    /// @notice Operator rebalances: decrease existing position (if any), then mint or increase with new range
+    /// @notice Operator rebalances: (1) decrease and collect existing LP position if any, then burn the NFT; (2) mint a new
+    ///         position with all current idle token0/token1 using the given tick range. The liquidity parameter is not used;
+    ///         the vault mints with amount0Desired/amount1Desired equal to its token balances. amount0Min/amount1Min are
+    ///         passed through to the position manager mint.
     function rebalance(
         int24 tickLower,
         int24 tickUpper,
@@ -281,6 +304,7 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         uint256 amount0;
         uint256 amount1;
 
+        // Decrease liquidity, collect tokens and fees, then burn the old position NFT.
         if (tokenIdPosition != 0) {
             (, , , , , , , uint128 existingLiquidity, , , , ) = positionManager.positions(tokenIdPosition);
             if (existingLiquidity > 0) {
@@ -306,6 +330,7 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
             tokenIdPosition = 0;
         }
 
+        // Mint new position with full idle balance (liquidity param is ignored).
         token0.forceApprove(address(positionManager), type(uint256).max);
         token1.forceApprove(address(positionManager), type(uint256).max);
 
@@ -339,6 +364,7 @@ contract Vault is AccessControl, ReentrancyGuard, Pausable, ERC20 {
         emit Rebalance(tickLower, tickUpper, liquidity, amount0, amount1);
     }
 
+    /// @notice Collect accrued fees from the current LP position and send them to feeRecipient (if set). Operator only.
     function collectFees() external nonReentrant whenNotPaused onlyRole(OPERATOR_ROLE) {
         if (tokenIdPosition == 0) return;
         (uint256 amount0, uint256 amount1) = positionManager.collect(

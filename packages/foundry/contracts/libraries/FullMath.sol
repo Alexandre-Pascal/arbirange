@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 
-/// @title Contains 512-bit math functions (Uniswap v3-core, 0.8 compatible)
+/// @title Full precision multiplication and division (Uniswap v3-core style, Solidity 0.8 compatible)
+/// @notice Computes (a * b) / denominator without overflow, using 512-bit intermediate product.
+///         Used by LiquidityAmounts for converting between liquidity and token amounts.
 library FullMath {
+    /// @return result floor((a * b) / denominator)
     function mulDiv(
         uint256 a,
         uint256 b,

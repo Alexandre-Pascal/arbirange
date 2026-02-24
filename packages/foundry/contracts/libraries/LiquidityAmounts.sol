@@ -4,13 +4,15 @@ pragma solidity ^0.8.19;
 import "./FullMath.sol";
 import "./FixedPoint96.sol";
 
-/// @title Liquidity amount functions (from Uniswap v3-periphery)
-/// @notice Provides functions for computing liquidity amounts from token amounts and prices
+/// @title Liquidity amount helpers (Uniswap v3-periphery style)
+/// @notice Converts between Uniswap V3 liquidity (L) and token amounts (amount0, amount1) given
+///         sqrt price at current tick and at range boundaries (sqrtRatioAX96, sqrtRatioBX96).
 library LiquidityAmounts {
     function toUint128(uint256 x) private pure returns (uint128 y) {
         require((y = uint128(x)) == x);
     }
 
+    /// @notice For a given liquidity L and price range [sqrtRatioA, sqrtRatioB], returns token0 amount (price below range => all token0).
     function getAmount0ForLiquidity(
         uint160 sqrtRatioAX96,
         uint160 sqrtRatioBX96,
@@ -25,6 +27,7 @@ library LiquidityAmounts {
             ) / sqrtRatioAX96;
     }
 
+    /// @notice For a given liquidity L and price range [sqrtRatioA, sqrtRatioB], returns token1 amount (price above range => all token1).
     function getAmount1ForLiquidity(
         uint160 sqrtRatioAX96,
         uint160 sqrtRatioBX96,
@@ -34,8 +37,8 @@ library LiquidityAmounts {
         return FullMath.mulDiv(liquidity, sqrtRatioBX96 - sqrtRatioAX96, FixedPoint96.Q96);
     }
 
-    /// @notice Computes the token0 and token1 value for a given amount of liquidity, the current
-    /// pool prices and the prices at the tick boundaries
+    /// @notice Given liquidity L, current sqrt price (sqrtRatioX96), and range [sqrtRatioAX96, sqrtRatioBX96],
+    ///         returns amount0 and amount1. If current price is below range => only amount0; above range => only amount1; in range => both.
     function getAmountsForLiquidity(
         uint160 sqrtRatioX96,
         uint160 sqrtRatioAX96,

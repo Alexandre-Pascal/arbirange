@@ -1,14 +1,22 @@
+/**
+ * Kill-switch checks before sending a rebalance transaction.
+ * Ensures we never send when: dry run is on, vault is paused, or the bot wallet
+ * is not the current operator (e.g. after an operator rotation).
+ */
 import type { Config } from "./config";
 import type { VaultState } from "./reader";
 import { type Address, isAddressEqual } from "viem";
 
 export type KillSwitchResult = {
+  /** If false, the bot must not send the rebalance tx. */
   allowed: boolean;
+  /** Short reason code for logging (e.g. "dry_run", "vault_paused"). */
   reason: string;
 };
 
 /**
- * Do not send tx if: vault paused, operator changed, or dry run.
+ * Returns whether the bot is allowed to send a rebalance tx.
+ * Disallows when: dry run, vault paused, or operator address mismatch.
  */
 export function checkKillSwitch(
   config: Config,

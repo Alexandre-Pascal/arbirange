@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity ^0.8.19;
 
-/// @title Math library for computing sqrt prices from ticks (Uniswap v3-core, 0.8 compatible)
+/// @title Tick to sqrt(price) conversion (Uniswap v3-core style, Solidity 0.8 compatible)
+/// @notice In Uniswap V3, price is stored as sqrt(price) in Q64.96 format. This library maps
+///         tick to sqrtPriceX96 = sqrt(1.0001^tick) * 2^96. Used for position valuation.
 library TickMath {
     int24 internal constant MIN_TICK = -887272;
     int24 internal constant MAX_TICK = 887272;
@@ -9,6 +11,7 @@ library TickMath {
     uint160 internal constant MIN_SQRT_RATIO = 4295128739;
     uint160 internal constant MAX_SQRT_RATIO = 1461446703485210103287273052203988822378723970342;
 
+    /// @notice Returns sqrt(price) in Q64.96 for the given tick. Reverts if tick is out of [MIN_TICK, MAX_TICK].
     function getSqrtRatioAtTick(int24 tick) internal pure returns (uint160 sqrtPriceX96) {
         uint256 absTick = tick < 0 ? uint256(-int256(tick)) : uint256(int256(tick));
         require(absTick <= uint256(uint24(MAX_TICK)), "T");

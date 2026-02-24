@@ -1,3 +1,8 @@
+/**
+ * ArbiRange rebalance bot entry point.
+ * Loads config, logs startup, then runs the main loop which periodically
+ * checks vault/pool/position state and sends rebalance transactions when profitable.
+ */
 import { loadConfig } from "./config";
 import { runLoop } from "./runner";
 
