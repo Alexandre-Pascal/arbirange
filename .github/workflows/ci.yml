@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "yarn"
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: nightly
+
+      - name: Install dependencies
+        run: yarn install --immutable
+
+      - name: Compile contracts
+        run: yarn compile
+
+      - name: Run Foundry tests
+        run: yarn foundry:test
+
+      - name: Build Next.js
+        run: yarn next:build
+
+      - name: Lint
+        run: yarn lint
+
+      - name: Format check
+        run: |
+          yarn format
+          git diff --exit-code || (echo "::error::Code is not formatted. Run 'yarn format' locally." && exit 1)
